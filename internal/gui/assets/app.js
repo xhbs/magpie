@@ -12793,6 +12793,40 @@ function importSay(agent) {
 const importPlugin = (agent) => !/^(factory|codex|claude|antigravity)$/.test(agent) && pluginSubs().find((x) => x.agent == agent && x.importable)?.plugin;
 // the sign-in under way: { id, agent, url, state, installing, error }
 let signing = null;
+let chatGPTAuthUsername = "";
+const chatGPTAutoSignInAttempts = new Set();
+// The companion extension handles the browser half of a remote ChatGPT
+// sign-in. The callback itself still goes through the server's existing
+// state-checked endpoint.
+window.addEventListener("message", (event) => {
+  if (event.source !== window || event.origin !== location.origin) return;
+  const message = event.data;
+  if (message?.source === "magpie-chatgpt-auth-extension" && message.type === "ready") {
+    chatGPTAuthUsername = typeof message.username === "string" ? message.username.trim().toLowerCase() : "";
+    renderProviders();
+    return;
+  }
+  if (message?.source !== "magpie-chatgpt-auth-extension" || message.type !== "callback") return;
+  const flow = signing;
+  if (!web || flow?.agent !== "codex" || flow.id !== message.flowId || flow.state !== "waiting" || !flow.pasteCallback) return;
+  if (flow.callbackSubmitting || flow.callbackSubmitted || typeof message.url !== "string") return;
+  flow.callbackURL = message.url;
+  flow.callbackSubmitting = true;
+  flow.callbackError = "";
+  renderProviders();
+  api("signin/" + flow.id + "/callback", { url: message.url }).then(() => {
+    if (signing?.id !== flow.id || signing.agent !== "codex") return;
+    window.postMessage({ source: "magpie", type: "codex-oauth-stop", flowId: flow.id }, location.origin);
+    signing.callbackSubmitting = false;
+    signing.callbackSubmitted = true;
+    renderProviders();
+  }, (error) => {
+    if (signing?.id !== flow.id || signing.agent !== "codex") return;
+    signing.callbackSubmitting = false;
+    signing.callbackError = error.message;
+    renderProviders();
+  });
+});
 // stopSignIn tells the server the sign-in under way is given up
 const stopSignIn = () => { if (signing?.id) api("signin/" + signing.id + "/cancel", {}).catch(() => {}); };
 const signingOpen = () => signing?.state === "waiting" || signing?.state === "installing";
@@ -12829,6 +12863,9 @@ const hasLogins = (agent) => providers?.providers?.some((p) => p.account?.agent 
 
 async function startSignIn(agent, risky, site, o = {}) {
   const ask = (state) => signAsk({ agent, state, forUser: o.user, picked: o.proxy });
+  if (signing?.agent === "codex" && signing.id) {
+    window.postMessage({ source: "magpie", type: "codex-oauth-stop", flowId: signing.id }, location.origin);
+  }
   if (signingOpen()) api("signin/" + signing.id + "/cancel", {}).catch(() => {});
   if (signing?.behind) api("signin/" + signing.behind + "/cancel", {}).catch(() => {});
   if (subOf(agent)?.risk && !risky && !o.user && !hasLogins(agent)) {
@@ -12842,7 +12879,6 @@ async function startSignIn(agent, risky, site, o = {}) {
   if (o.where && !site && awayOf(subOf(agent)) && !remotePage && !(prefs || state?.settings)?.signInLinkOnly) {
     return ask("where");
   }
-  if (agent === "codex" && !site && remotePage) site = "device";
   // one on more than one site says which first
   if (subOf(agent)?.sites && !site) {
     return ask("site");
@@ -12863,6 +12899,14 @@ async function startSignIn(agent, risky, site, o = {}) {
     // page there already (codexWay), and no other has two links
     else if (remotePage && agent === "claude") body.away = true;
     signing = { ...(await api("signin", body)), ...keep };
+    if (web && signing.agent === "codex" && signing.site !== "device" && signing.pasteCallback) {
+      window.postMessage({
+        source: "magpie",
+        type: "codex-oauth-start",
+        flowId: signing.id,
+        url: signing.url,
+      }, location.origin);
+    }
     if (web && signing.url && !signing.linkOnly) signInPage(signing.url);
     renderProviders();
     copyCodeOnce();
@@ -12943,6 +12987,7 @@ async function signedIn(st) {
   const was = pvIds();
   signing = null;
   justAdded = st.user;
+  if (st.agent === "codex" && st.user) chatGPTAutoSignInAttempts.delete(String(st.user).trim().toLowerCase());
   delete loginUsage[st.agent]; // what was fetched before has nothing on the new account
   providers = await api("providers?wait=1"); // with its vendor's list (#204)
   const p = providers.providers.find((x) => x.account?.agent === st.agent);
@@ -13136,6 +13181,9 @@ function renderPluginAsk(sub) {
 
 
 function cancelSignIn() {
+  if (signing?.agent === "codex" && signing.id) {
+    window.postMessage({ source: "magpie", type: "codex-oauth-stop", flowId: signing.id }, location.origin);
+  }
   stopSignIn();
   if (signing?.behind) api("signin/" + signing.behind + "/cancel", {}).catch(() => {});
   signing = null;
@@ -13355,6 +13403,7 @@ function renderSigning(sub) {
       why.textContent = "";
       try {
         await api("signin/" + flow.id + "/callback", { url: url.value });
+        if (flow.agent === "codex") window.postMessage({ source: "magpie", type: "codex-oauth-stop", flowId: flow.id }, location.origin);
         flow.callbackSubmitted = true;
         if (signing?.id === flow.id && signing?.agent === flow.agent) signing.callbackSubmitted = true;
       } catch (err) {
@@ -13571,6 +13620,16 @@ function renderAccounts(a, p) {
   // refused by its vendor (#1363, #1793; LhLvc on X): Sign in again and Remove,
   // also when only the allowance read has noticed the sign-in expired
   const signedOut = (l) => !unusable(l) && (quotaGone(l) || (sub?.plugin || a.agent === "copilot" ? !!l.lapsed : SIGN_IN_GONE.test(l.lapsed || "")));
+  if (a.agent === "codex" && !sub?.plugin && chatGPTAuthUsername && !signingOpen()) {
+    const expired = ls.find((login) => signedOut(login) && String(login.user || "").trim().toLowerCase() === chatGPTAuthUsername);
+    const key = String(expired?.user || "").trim().toLowerCase();
+    if (expired && !chatGPTAutoSignInAttempts.has(key)) {
+      chatGPTAutoSignInAttempts.add(key);
+      queueMicrotask(() => {
+        if (!signingOpen() && chatGPTAuthUsername === key) startSignIn("codex", true, undefined, { user: expired.user });
+      });
+    }
+  }
   // GHE.com's Copilot is login@host, signed in again there
   const againSite = (l) => !sub?.plugin && a.agent === "copilot" && String(l.user).includes("@") ? String(l.user).split("@").pop() : undefined;
   const several = ls.filter((l) => !unusable(l) && ((l.active && !l.paused) || l.on)).length > 1;

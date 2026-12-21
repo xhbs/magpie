@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Magpie ChatGPT 登录</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <h1>ChatGPT 自动登录</h1>
+    <label>ChatGPT 账号<input id="username" type="email" autocomplete="username"></label>
+    <label>密码<input id="password" type="password" autocomplete="current-password"></label>
+    <label>2FA 密钥<input id="totpSecret" type="password" autocomplete="off"></label>
+    <button id="save" class="primary">保存本机设置</button>
+    <button id="connect">连接当前 Magpie 页面</button>
+    <p id="status" role="status"></p>
+    <p class="note">账号、密码和 2FA 密钥保存在此浏览器的扩展本地存储中。连接时会申请当前 Magpie 网站的访问权限，以便页面重载后继续工作。</p>
+  </main>
+  <script src="totp.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

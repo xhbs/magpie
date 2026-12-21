@@ -2,11 +2,10 @@
 // A ChatGPT sign-in by device code (curtinp118 on Discord: magpie on a VPS,
 // its web UI in a browser at home; ChatGPT's browser sign-in comes back to
 // localhost:1455, the home machine). Opened from another computer, the
-// sign-in asks for a device code: the box shows the code and ChatGPT's
-// device page, and the account comes in when the code is entered, with no
-// address to copy back. "Sign in in the browser instead" goes back to the
-// browser's way. Opened on this computer, the browser's way is first and a
-// code is a link away. English and Chinese, Chromium and WebKit, narrow;
+// sign-in starts with browser OAuth, whose localhost callback can be pasted
+// into a remote Magpie page. Device-code login remains an alternate way.
+// Opened on this computer, the browser's way is first and a code is a link
+// away. English and Chinese, Chromium and WebKit, narrow;
 // no backend, the API is faked here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -18,7 +17,7 @@ const assets = path.resolve(__dirname, "../assets");
 const LINK = "https://auth.openai.com/oauth/authorize?client_id=app&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=st1";
 const DEVICE = "https://auth.openai.com/codex/device";
 
-function server(lang, started) {
+function server(lang, started, callbacks) {
   let signing = null, polls = 0;
   return async (route) => {
     const url = new URL(route.request().url());
@@ -39,9 +38,13 @@ function server(lang, started) {
       polls = 0;
       return json(signing);
     }
+    if (/^\/api\/signin\/[^/]+\/callback$/.test(url.pathname)) {
+      callbacks.push(route.request().postDataJSON());
+      return json({});
+    }
     if (signing && url.pathname === "/api/signin/" + signing.id) {
-      // a device code entered after a few polls; the browser's way waits
-      if (signing.code && ++polls > 3) signing = { ...signing, state: "done", user: "dc@example.com", using: true };
+      // both browser and device sign-ins complete after a few polls here
+      if (++polls > 3) signing = { ...signing, state: "done", user: "dc@example.com", using: true };
       return json(signing);
     }
     if (url.pathname.startsWith("/api/")) return json({});
@@ -53,11 +56,11 @@ function server(lang, started) {
 
 const W = {
   en: {
-    say: "magpie opened ChatGPT's device page. Enter this code there; the account shows up here as soon as you're done.",
+    say: "magpie opened the sign-in page. The account shows up here as soon as you're done.",
     browser: "Sign in in the browser instead", code: "Sign in with a code instead", field: "Callback URL",
   },
   zh: {
-    say: "已打开 ChatGPT 设备登录页，请在其中输入下方验证码；完成后账号会出现在这里。",
+    say: "已打开登录页面，完成后账号会出现在这里。",
     browser: "改在浏览器中登录", code: "改用验证码登录", field: "回调 URL",
   },
 };
@@ -76,46 +79,47 @@ async function open(t, engine, lang, host, name) {
   page.setDefaultNavigationTimeout(60000);
   const errors = [], started = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.route("**/*", server(lang, started));
+  const callbacks = [];
+  await page.route("**/*", server(lang, started, callbacks));
   // the vendor's pages, opened in a new window, get an empty page
   await page.context().route((url) => url.hostname !== host, (route) => route.fulfill({ contentType: "text/html", body: "" }));
   await page.goto(`http://${host}/?view=providers`);
   await page.locator("#addProvider").click();
   const sheet = page.locator("#addSheet");
   await sheet.locator('.tile[data-pick="ChatGPT"]').click();
-  return { page, box: sheet.locator(".signing"), errors, started };
+  return { page, box: sheet.locator(".signing"), errors, started, callbacks };
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
     const w = W[lang];
-    test(`${engine} ${lang}: opened from another computer, ChatGPT signs in by a device code`, async (t) => {
-      const { page, box, errors, started } = await open(t, engine, lang, "vps.example", "signin-codex-device");
+    test(`${engine} ${lang}: opened from another computer, ChatGPT starts with browser OAuth`, async (t) => {
+      const { page, box, errors, started, callbacks } = await open(t, engine, lang, "vps.example", "signin-codex-device");
       await box.getByText(w.say).waitFor();
-      assert.deepEqual(started, [{ agent: "codex", site: "device" }]);
-      assert(await box.getByText("WG0E-J29UL", { exact: true }).isVisible(), "the code is shown");
-      assert(await box.getByText(DEVICE, { exact: true }).isVisible(), "the device page is shown");
-      assert.equal(await box.getByRole("textbox", { name: w.field }).count(), 0, "no address to paste back");
-      const back = box.getByRole("button", { name: w.browser });
-      assert(await back.isVisible());
-      // the code and its copy button inside the box at 420px
-      const fit = await box.evaluate((b) => {
-        const r = b.getBoundingClientRect(), c = b.querySelector(".devcode").getBoundingClientRect();
-        return c.left >= r.left - 0.5 && c.right <= r.right + 0.5;
-      });
-      assert(fit, "the code fits its box");
+      assert.deepEqual(started, [{ agent: "codex" }]);
+      assert(await box.getByRole("textbox", { name: w.field }).isVisible(), "the remote page can accept the browser callback");
+      assert(await box.getByRole("button", { name: w.code }).isVisible(), "device-code login remains available");
+      assert(await box.getByText(LINK, { exact: true }).isVisible(), "the browser OAuth link is shown");
+      await page.evaluate(() => window.postMessage({
+        source: "magpie-chatgpt-auth-extension",
+        type: "callback",
+        flowId: "cx1",
+        url: "http://localhost:1455/auth/callback?code=oauth-code&state=st1",
+      }, location.origin));
+      await page.waitForFunction(() => document.querySelector(".callback-form input")?.disabled === true);
+      assert.deepEqual(callbacks, [{ url: "http://localhost:1455/auth/callback?code=oauth-code&state=st1" }]);
       await page.waitForFunction(() => document.querySelector("#status").textContent.includes("dc@example.com") && !document.querySelector("#addSheet .devcode"));
       assert.equal(started.length, 1, "started once");
       assert.deepEqual(errors, []);
     });
 
-    test(`${engine} ${lang}: the browser's way, from the device code's box`, async (t) => {
+    test(`${engine} ${lang}: device-code login remains available from browser OAuth`, async (t) => {
       const { box, errors, started } = await open(t, engine, lang, "vps.example", "signin-codex-device-back");
       await box.getByText(w.say).waitFor();
-      await box.getByRole("button", { name: w.browser }).click();
-      await box.getByRole("textbox", { name: w.field }).waitFor();
-      assert.deepEqual(started.map((s) => s.site), ["device", "browser"]);
-      assert(await box.getByRole("button", { name: w.code }).isVisible(), "a code is a link away again");
+      await box.getByRole("button", { name: w.code }).click();
+      await box.getByText("WG0E-J29UL", { exact: true }).waitFor();
+      assert.deepEqual(started.map((s) => s.site), [undefined, "device"]);
+      assert(await box.getByRole("button", { name: w.browser }).isVisible(), "browser OAuth remains available");
       assert.deepEqual(errors, []);
     });
 
