@@ -2,9 +2,16 @@
 body { width: 360px; margin: 0; color: #18263b; background: #f6f8fb; font: 14px/1.45 system-ui, sans-serif; }
 main { padding: 20px; }
 h1 { margin: 0 0 18px; font-size: 18px; }
+h2 { margin: 20px 0 6px; font-size: 15px; }
 label { display: block; margin: 12px 0; font-weight: 600; }
 input { display: block; width: 100%; margin-top: 5px; padding: 10px; border: 1px solid #c9d4e3; border-radius: 8px; background: white; font: inherit; }
+textarea { display: block; width: 100%; resize: vertical; padding: 10px; border: 1px solid #c9d4e3; border-radius: 8px; background: white; font: 12px/1.4 ui-monospace, monospace; }
 button { width: 100%; margin-top: 10px; padding: 10px 12px; border: 1px solid #b8c7db; border-radius: 8px; background: white; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
 button.primary { border-color: #24569b; background: #24569b; color: white; }
-#status { min-height: 20px; color: #24569b; }
+.batch-help { margin: 0 0 6px; color: #55677f; font-size: 12px; }
+#batchStatus { min-height: 20px; color: #24569b; }
+.connection-status { margin: 14px 0 0; font-weight: 700; }
+.connection-status.connected { color: #167447; }
+.connection-status.disconnected { color: #a33a2b; }
+.connection-status.checking { color: #7a5a00; }
 .note { margin: 12px 0 0; color: #55677f; font-size: 12px; }

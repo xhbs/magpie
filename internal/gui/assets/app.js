@@ -6418,6 +6418,7 @@ const agentModelPick = () => (agentModelPick.p ||= import("./agentmodelpick.js")
 // list with groups waits for it, so its rows are drawn in their groups
 const pvg = () => (pvg.p ||= import("./pvgroups.js").catch(statusErr).finally(() => (pvg.done = 1)));
 function renderProviders(quiet) {
+  if (!providers) return;
   // A refresh can finish under a finger on More, even on another page.
   // Removing More sends the click to the card below. On iOS, redrawing
   // the visible list alone can suppress the click. Draw the latest list
@@ -6433,7 +6434,7 @@ function renderProviders(quiet) {
   // put the focus in it (Routing's Set a fallback)
   advMod();
   if (!advMod.done && (editing || !window.agentModelUses)) return void advMod.p.then(() => renderProviders(quiet)).catch(statusErr);
-  if (providers.providerGroups?.length && !pvg.done) return void pvg().then(() => renderProviders(quiet));
+  if (providers?.providerGroups?.length && !pvg.done) return void pvg().then(() => renderProviders(quiet));
   if (accountArranging || providerArranging) { accountRenderPending = true; return; }
   providersBehind = false;
   // a rebuild clamps the scroll to the top: put it back
@@ -12793,7 +12794,7 @@ function importSay(agent) {
 const importPlugin = (agent) => !/^(factory|codex|claude|antigravity)$/.test(agent) && pluginSubs().find((x) => x.agent == agent && x.importable)?.plugin;
 // the sign-in under way: { id, agent, url, state, installing, error }
 let signing = null;
-let chatGPTAuthUsername = "";
+let chatGPTAuthUsernames = new Set();
 const chatGPTAutoSignInAttempts = new Set();
 // The companion extension handles the browser half of a remote ChatGPT
 // sign-in. The callback itself still goes through the server's existing
@@ -12802,7 +12803,8 @@ window.addEventListener("message", (event) => {
   if (event.source !== window || event.origin !== location.origin) return;
   const message = event.data;
   if (message?.source === "magpie-chatgpt-auth-extension" && message.type === "ready") {
-    chatGPTAuthUsername = typeof message.username === "string" ? message.username.trim().toLowerCase() : "";
+    const usernames = Array.isArray(message.usernames) ? message.usernames : [message.username];
+    chatGPTAuthUsernames = new Set(usernames.filter((name) => typeof name === "string").map((name) => name.trim().toLowerCase()).filter(Boolean));
     renderProviders();
     return;
   }
@@ -12905,6 +12907,7 @@ async function startSignIn(agent, risky, site, o = {}) {
         type: "codex-oauth-start",
         flowId: signing.id,
         url: signing.url,
+        username: signing.forUser || "",
       }, location.origin);
     }
     if (web && signing.url && !signing.linkOnly) signInPage(signing.url);
@@ -13620,13 +13623,13 @@ function renderAccounts(a, p) {
   // refused by its vendor (#1363, #1793; LhLvc on X): Sign in again and Remove,
   // also when only the allowance read has noticed the sign-in expired
   const signedOut = (l) => !unusable(l) && (quotaGone(l) || (sub?.plugin || a.agent === "copilot" ? !!l.lapsed : SIGN_IN_GONE.test(l.lapsed || "")));
-  if (a.agent === "codex" && !sub?.plugin && chatGPTAuthUsername && !signingOpen()) {
-    const expired = ls.find((login) => signedOut(login) && String(login.user || "").trim().toLowerCase() === chatGPTAuthUsername);
+  if (a.agent === "codex" && !sub?.plugin && chatGPTAuthUsernames.size && !signingOpen()) {
+    const expired = ls.find((login) => signedOut(login) && chatGPTAuthUsernames.has(String(login.user || "").trim().toLowerCase()));
     const key = String(expired?.user || "").trim().toLowerCase();
     if (expired && !chatGPTAutoSignInAttempts.has(key)) {
       chatGPTAutoSignInAttempts.add(key);
       queueMicrotask(() => {
-        if (!signingOpen() && chatGPTAuthUsername === key) startSignIn("codex", true, undefined, { user: expired.user });
+        if (!signingOpen() && chatGPTAuthUsernames.has(key)) startSignIn("codex", true, undefined, { user: expired.user });
       });
     }
   }

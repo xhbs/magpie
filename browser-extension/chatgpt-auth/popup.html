@@ -8,16 +8,17 @@
 </head>
 <body>
   <main>
-    <h1>ChatGPT 自动登录</h1>
-    <label>ChatGPT 账号<input id="username" type="email" autocomplete="username"></label>
-    <label>密码<input id="password" type="password" autocomplete="current-password"></label>
-    <label>2FA 密钥<input id="totpSecret" type="password" autocomplete="off"></label>
-    <button id="save" class="primary">保存本机设置</button>
-    <button id="connect">连接当前 Magpie 页面</button>
-    <p id="status" role="status"></p>
-    <p class="note">账号、密码和 2FA 密钥保存在此浏览器的扩展本地存储中。连接时会申请当前 Magpie 网站的访问权限，以便页面重载后继续工作。</p>
+    <h1>ChatGPT 授权助手</h1>
+    <p id="connectionStatus" class="connection-status" role="status" aria-live="polite"></p>
+    <h2>批量授权</h2>
+    <p class="batch-help">每行一个账号，格式为：账号----密码----2FA 密钥</p>
+    <textarea id="batchAccounts" rows="5" placeholder="user@example.com----password----TOTP_SECRET"></textarea>
+    <button id="batchSave">保存账号</button>
+    <button id="batchStart" class="primary">自动打开 Magpie 并批量授权</button>
+    <button id="batchStop">停止批量授权</button>
+    <p id="batchStatus" role="status"></p>
+    <p class="note">批量账号只保存在此浏览器的扩展本地存储中。扩展会逐个完成 ChatGPT 登录、2FA 和 Magpie 授权。</p>
   </main>
-  <script src="totp.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

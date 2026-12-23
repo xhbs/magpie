@@ -86,14 +86,48 @@
     return true;
   }
 
+  function chooseAnotherAccount() {
+    if (location.hostname !== "auth.openai.com" || !location.pathname.includes("choose-an-account")) return false;
+    const button = Array.from(document.querySelectorAll("button, a")).find((candidate) => {
+      if (!visible(candidate)) return false;
+      const labels = [candidate.textContent, candidate.getAttribute("aria-label"), candidate.getAttribute("title")]
+        .filter(Boolean).map((label) => label.replace(/\s+/g, " ").trim());
+      return labels.some((label) => /^(use another account|使用其他帐户|使用其他账户)$/i.test(label));
+    });
+    if (!button) return false;
+    const step = "choose-another-account:" + location.pathname;
+    stepChanged(step);
+    if (submitted.has(step)) return true;
+    button.click();
+    submitted.add(step);
+    return true;
+  }
+
+  function continueWorkspaceSelection() {
+    if (location.hostname !== "auth.openai.com") return false;
+    const pageText = document.body?.innerText || "";
+    if (!/(choose|select) a workspace|choose a workspace|选择一个工作空间|选择工作空间/i.test(pageText)) return false;
+    const button = Array.from(document.querySelectorAll("button")).find((candidate) => visible(candidate) && !candidate.disabled
+      && /^(continue|继续)$/i.test(candidate.textContent.trim()));
+    if (!button) return false;
+    const step = "continue-workspace:" + location.pathname;
+    stepChanged(step);
+    if (submitted.has(step)) return true;
+    button.click();
+    submitted.add(step);
+    return true;
+  }
+
   async function run() {
     if (!enabled || running) return;
     running = true;
     try {
       const { username = "", password = "", totpSecret = "" } = await chrome.storage.local.get(["username", "password", "totpSecret"]);
-      if (!username || !password || !totpSecret) return;
-      if (await fillTOTP({ totpSecret })) return;
-      if (await fillLogin({ username, password })) return;
+      if (chooseAnotherAccount()) return;
+      if (continueWorkspaceSelection()) return;
+      const hasLoginCredentials = username && password && totpSecret;
+      if (hasLoginCredentials && await fillTOTP({ totpSecret })) return;
+      if (hasLoginCredentials && await fillLogin({ username, password })) return;
       approveOAuth();
     } catch {
       // Keep unexpected page changes from breaking the user's tab.
@@ -102,11 +136,18 @@
     }
   }
 
-  chrome.runtime.sendMessage({ type: "auth-page-ready" }).then((result) => {
-    enabled = Boolean(result?.active);
-    if (!enabled) return;
-    run();
-    new MutationObserver(() => run()).observe(document.documentElement, { childList: true, subtree: true });
-    setInterval(run, 1000);
-  }).catch(() => {});
+  function activateWhenFlowIsReady() {
+    chrome.runtime.sendMessage({ type: "auth-page-ready" }).then((result) => {
+      if (!result?.active) {
+        setTimeout(activateWhenFlowIsReady, 1000);
+        return;
+      }
+      enabled = Boolean(result?.active);
+      run();
+      new MutationObserver(() => run()).observe(document.documentElement, { childList: true, subtree: true });
+      setInterval(run, 1000);
+    }).catch(() => setTimeout(activateWhenFlowIsReady, 1000));
+  }
+
+  activateWhenFlowIsReady();
 })();

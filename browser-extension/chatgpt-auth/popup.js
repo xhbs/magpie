@@ -1,62 +1,130 @@
-const fields = ["username", "password", "totpSecret"];
-const status = document.querySelector("#status");
+const MAGPIE_URL = "https://magpie.nmmmmm.top/?view=providers";
+const MAGPIE_PATTERN = "https://magpie.nmmmmm.top/*";
+const connectionStatus = document.querySelector("#connectionStatus");
+const batchStatus = document.querySelector("#batchStatus");
 
-chrome.storage.local.get(fields).then((saved) => {
-  for (const name of fields) document.querySelector("#" + name).value = saved[name] || "";
-});
+function showConnectionState(state, text) {
+  connectionStatus.className = "connection-status " + state;
+  connectionStatus.textContent = text;
+}
 
-document.querySelector("#save").addEventListener("click", async () => {
-  const values = {
-    username: document.querySelector("#username").value.trim(),
-    password: document.querySelector("#password").value,
-    totpSecret: document.querySelector("#totpSecret").value.trim(),
-  };
-  if (!values.username || !values.password || !values.totpSecret) {
-    status.textContent = "请填写账号、密码和 2FA 密钥。";
-    return;
-  }
-  try {
-    await MagpieTOTP.code(values.totpSecret);
-  } catch (error) {
-    status.textContent = error.message;
-    return;
-  }
-  await chrome.storage.local.set(values);
-  status.textContent = "已保存在本机浏览器。";
-});
-
-document.querySelector("#connect").addEventListener("click", async () => {
-  const saved = await chrome.storage.local.get(fields);
-  if (!saved.username || !saved.password || !saved.totpSecret) {
-    status.textContent = "请先保存账号、密码和 2FA 密钥。";
-    return;
-  }
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id || !/^https?:/.test(tab.url || "")) {
-    status.textContent = "请先打开 Magpie 网页。";
-    return;
-  }
-  try {
-    const pageURL = new URL(tab.url);
-    const originPattern = pageURL.protocol + "//" + pageURL.hostname + "/*";
-    const hasPermission = await chrome.permissions.contains({ origins: [originPattern] });
-    const allowed = hasPermission || await chrome.permissions.request({ origins: [originPattern] });
-    if (!allowed) {
-      status.textContent = "未授予当前 Magpie 网站权限。";
-      return;
+async function checkConnection() {
+  showConnectionState("checking", "Magpie 连接状态检查中…");
+  const tabs = await chrome.tabs.query({ url: MAGPIE_PATTERN });
+  const connectedTabs = await Promise.all(tabs.filter((tab) => tab.id).map(async (tab) => {
+    try {
+      const response = await chrome.tabs.sendMessage(tab.id, { type: "magpie-bridge-ping" });
+      return response?.ok ? tab : null;
+    } catch {
+      return null;
     }
-    const existing = await chrome.scripting.getRegisteredContentScripts({ ids: ["magpie-chatgpt-auth-bridge"] });
-    if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: ["magpie-chatgpt-auth-bridge"] });
-    await chrome.scripting.registerContentScripts([{
-        id: "magpie-chatgpt-auth-bridge",
-        matches: [originPattern],
-        js: ["bridge.js"],
-        runAt: "document_idle",
-        persistAcrossSessions: true,
-    }]);
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["bridge.js"] });
-    status.textContent = "已连接此 Magpie 网站，页面重载后仍可自动恢复登录。";
-  } catch {
-    status.textContent = "无法连接此网页，请刷新 Magpie 页面后重试。";
+  }));
+  if (connectedTabs.some(Boolean)) {
+    showConnectionState("connected", "已连接 Magpie");
+    return;
   }
+  showConnectionState("disconnected", "未连接 Magpie");
+}
+
+chrome.storage.local.get(["batchStatus", "savedAccounts"]).then((saved) => {
+  batchStatus.textContent = saved.batchStatus || "";
+  if (Array.isArray(saved.savedAccounts)) {
+    document.querySelector("#batchAccounts").value = saved.savedAccounts
+      .map((account) => [account.username, account.password, account.totpSecret].join("----"))
+      .join("\n");
+  }
+});
+chrome.storage.onChanged.addListener((changes) => {
+  if (changes.batchStatus) batchStatus.textContent = changes.batchStatus.newValue || "";
+});
+checkConnection();
+
+function parseBatchAccounts(text) {
+  return text.split(String.fromCharCode(10)).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const parts = line.includes(String.fromCharCode(9)) ? line.split(String.fromCharCode(9)) : line.split("----");
+    if (parts.length !== 3 || !parts.every((part) => part.trim())) return null;
+    return { username: parts[0].trim(), password: parts[1], totpSecret: parts[2].trim() };
+  });
+}
+
+function waitForTab(tabId) {
+  return new Promise((resolve) => {
+    const onUpdated = (id, changeInfo) => {
+      if (id !== tabId || changeInfo.status !== "complete") return;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve();
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.get(tabId).then((tab) => {
+      if (tab.status === "complete") {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+        resolve();
+      }
+    }).catch(() => {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve();
+    });
+  });
+}
+
+async function installMagpieBridge(tabId) {
+  const originPattern = "https://magpie.nmmmmm.top/*";
+  const allowed = await chrome.permissions.contains({ origins: [originPattern] })
+    || await chrome.permissions.request({ origins: [originPattern] });
+  if (!allowed) throw new Error("未授予 Magpie 网站权限。");
+  const existing = await chrome.scripting.getRegisteredContentScripts({ ids: ["magpie-chatgpt-auth-bridge"] });
+  if (!existing.length) await chrome.scripting.registerContentScripts([{
+    id: "magpie-chatgpt-auth-bridge",
+    matches: [originPattern],
+    js: ["bridge.js"],
+    runAt: "document_idle",
+    persistAcrossSessions: true,
+  }]);
+  await chrome.scripting.executeScript({ target: { tabId }, files: ["bridge.js"] });
+}
+
+document.querySelector("#batchSave").addEventListener("click", async () => {
+  const accounts = parseBatchAccounts(document.querySelector("#batchAccounts").value);
+  if (!accounts.length || accounts.some((account) => !account)) {
+    batchStatus.textContent = "请按每行一个账号的格式填写完整批次。";
+    return;
+  }
+  await chrome.storage.local.set({
+    savedAccounts: accounts,
+    username: accounts[0].username,
+    password: accounts[0].password,
+    totpSecret: accounts[0].totpSecret,
+    batchStatus: "已保存 " + accounts.length + " 个账号，可随时启动批量授权。",
+  });
+});
+
+document.querySelector("#batchStart").addEventListener("click", async () => {
+  const accounts = parseBatchAccounts(document.querySelector("#batchAccounts").value);
+  if (!accounts.length || accounts.some((account) => !account)) {
+    batchStatus.textContent = "请按每行一个账号的格式填写完整批次。";
+    return;
+  }
+  try {
+    await chrome.storage.local.set({
+      savedAccounts: accounts,
+      batchAccounts: accounts,
+      batchIndex: 0,
+      batchRunning: true,
+      batchStatus: "正在打开 Magpie，准备自动授权，共 " + accounts.length + " 个账号。",
+    });
+    const tab = await chrome.tabs.create({ url: MAGPIE_URL, active: true });
+    await waitForTab(tab.id);
+    await installMagpieBridge(tab.id);
+    await chrome.tabs.sendMessage(tab.id, { type: "magpie-batch-start", accounts }).catch(() => {});
+    batchStatus.textContent = "已启动自动批量授权，共 " + accounts.length + " 个账号。";
+  } catch (error) {
+    batchStatus.textContent = error.message || "无法启动批量授权。";
+  }
+});
+
+document.querySelector("#batchStop").addEventListener("click", async () => {
+  const tabs = await chrome.tabs.query({ url: ["https://magpie.nmmmmm.top/*"] });
+  for (const tab of tabs) if (tab.id) chrome.tabs.sendMessage(tab.id, { type: "magpie-batch-stop" }).catch(() => {});
+  await chrome.storage.local.remove(["batchAccounts", "batchIndex", "batchRunning"]);
+  await chrome.storage.local.set({ batchStatus: "批量授权已停止。" });
 });
